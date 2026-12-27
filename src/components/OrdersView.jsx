@@ -76,6 +76,7 @@ export function OrdersView({
     address: '',
     addressNotes: '',
     deliveryType: 'reparto',
+    sellerName: organizers[0]?.name || '',
     assignedDriver: organizers.find((o) => o.role.toLowerCase().includes('repart'))?.name || '',
     items: [createEmptyItem('docena', 'cocidas')],
     paymentStatus: 'pendiente',
@@ -160,6 +161,7 @@ export function OrdersView({
       address: order.address || '',
       addressNotes: order.addressNotes || '',
       deliveryType: order.deliveryType || 'reparto',
+      sellerName: order.sellerName || organizers[0]?.name || '',
       assignedDriver: order.assignedDriver || '',
       items: (order.items || []).map((it) => ({ ...it })),
       paymentStatus: order.paymentStatus || 'pendiente',
@@ -209,6 +211,7 @@ export function OrdersView({
       address: form.deliveryType === 'reparto' ? form.address.trim() : 'Retira en sede del evento',
       addressNotes: form.addressNotes.trim(),
       deliveryType: form.deliveryType,
+      sellerName: form.sellerName || '',
       assignedDriver: form.deliveryType === 'reparto' ? form.assignedDriver : '',
       items: form.items.map((it) => ({
         ...it,
@@ -512,9 +515,15 @@ export function OrdersView({
 
                 {/* Footer actions */}
                 <div className="flex items-center justify-between pt-2 border-t border-stone-100">
-                  <span className="inline-flex items-center gap-1 text-[11px] text-stone-400">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-stone-400 flex-wrap">
                     <Clock className="w-3 h-3" />
-                    {order.assignedDriver ? `Reparte: ${order.assignedDriver}` : formatDateTime(order.createdAt)}
+                    {order.sellerName && (
+                      <span className="font-semibold text-stone-600">Vendió: {order.sellerName}</span>
+                    )}
+                    {order.assignedDriver && (
+                      <span>· Reparte: {order.assignedDriver}</span>
+                    )}
+                    {!order.sellerName && !order.assignedDriver && formatDateTime(order.createdAt)}
                   </span>
 
                   <div className="flex items-center gap-1">
@@ -580,7 +589,7 @@ export function OrdersView({
       >
         <form onSubmit={handleSubmitOrder} className="space-y-4">
           {/* Customer Info */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-bold text-stone-700 mb-1">
                 Nombre del cliente *
@@ -603,9 +612,26 @@ export function OrdersView({
                 type="tel"
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                placeholder="Ej: 3516123456"
+                placeholder="Ej: 3425123456"
                 className="w-full rounded-xl border border-stone-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-stone-700 mb-1">
+                Vendedor (quién tomó el pedido)
+              </label>
+              <select
+                value={form.sellerName}
+                onChange={(e) => setForm({ ...form, sellerName: e.target.value })}
+                className="w-full rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm font-medium"
+              >
+                <option value="">Sin especificar</option>
+                {organizers.map((org) => (
+                  <option key={org.id} value={org.name}>
+                    {org.name}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 

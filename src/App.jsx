@@ -8,6 +8,8 @@ import {
   UtensilsCrossed,
   CheckCircle2,
   HardDrive,
+  RotateCcw,
+  AlertTriangle,
 } from 'lucide-react';
 import { useBeneficioStore } from './hooks/useBeneficioStore';
 import { DashboardView } from './components/DashboardView';
@@ -15,6 +17,7 @@ import { PurchasesView } from './components/PurchasesView';
 import { OrdersView } from './components/OrdersView';
 import { DeliveryView } from './components/DeliveryView';
 import { SettingsModal } from './components/SettingsModal';
+import { Modal } from './components/Modal';
 
 const TABS = [
   { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
@@ -45,6 +48,20 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [showSettings, setShowSettings] = useState(false);
+  const [showNewSaleModal, setShowNewSaleModal] = useState(false);
+  const [newSaleName, setNewSaleName] = useState('');
+
+  const openNewSaleModal = () => {
+    setNewSaleName(state.campaign.name || 'Venta de Empanadas a Beneficio');
+    setShowNewSaleModal(true);
+  };
+
+  const handleConfirmNewSale = (e) => {
+    e.preventDefault();
+    clearForNewCampaign(newSaleName, 'Venta nueva — lista para cargar compras y pedidos');
+    setShowNewSaleModal(false);
+    setActiveTab('dashboard');
+  };
 
   const badges = useMemo(() => {
     const pendingPurchases = state.materials.filter((m) => m.status === 'por_comprar').length;
@@ -121,9 +138,9 @@ export default function App() {
           </nav>
 
           {/* Right actions */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <span
-              className="hidden sm:inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-semibold text-stone-500"
+              className="hidden lg:inline-flex items-center gap-1 rounded-full bg-stone-100 px-2.5 py-1 text-[11px] font-semibold text-stone-500"
               title="Los cambios se guardan automáticamente"
             >
               {syncStatus === 'synced' ? (
@@ -138,8 +155,17 @@ export default function App() {
             </span>
             <button
               type="button"
+              onClick={openNewSaleModal}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 px-2.5 sm:px-3 py-2 text-xs font-bold text-rose-700 transition-colors cursor-pointer"
+              title="Borrar todo y empezar una venta nueva"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Nueva venta</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowSettings(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 px-3 py-2 text-xs font-bold text-stone-700 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-stone-200 bg-white hover:bg-stone-50 px-2.5 sm:px-3 py-2 text-xs font-bold text-stone-700 transition-colors cursor-pointer"
               title="Configuración, precios y respaldos"
             >
               <Settings className="w-4 h-4 text-stone-500" />
@@ -152,7 +178,11 @@ export default function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-5 sm:py-6">
         {activeTab === 'dashboard' && (
-          <DashboardView state={state} onNavigate={setActiveTab} />
+          <DashboardView
+            state={state}
+            onNavigate={setActiveTab}
+            onStartNewSale={openNewSaleModal}
+          />
         )}
 
         {activeTab === 'purchases' && (
@@ -235,6 +265,58 @@ export default function App() {
         onClearCampaign={clearForNewCampaign}
         onImportState={importState}
       />
+
+      {/* Modal: Clear all and start a new sale */}
+      <Modal
+        open={showNewSaleModal}
+        onClose={() => setShowNewSaleModal(false)}
+        title="Borrar todo y empezar una venta nueva"
+        subtitle="Limpiá los datos de ejemplo o de la venta anterior para arrancar de cero"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleConfirmNewSale} className="space-y-4">
+          <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5 text-xs text-rose-900">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">Esto va a borrar todos los insumos, pedidos y movimientos cargados.</p>
+              <p className="text-rose-800/90">
+                Se mantienen tu equipo (<strong>{state.organizers.map((o) => o.name).join(', ')}</strong>), los precios y la ciudad para Google Maps.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-stone-700 mb-1">
+              Nombre de la nueva venta
+            </label>
+            <input
+              type="text"
+              required
+              autoFocus
+              value={newSaleName}
+              onChange={(e) => setNewSaleName(e.target.value)}
+              placeholder="Ej: Venta de Empanadas — Sábado 10/01"
+              className="w-full rounded-xl border border-stone-300 px-3 py-2.5 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-rose-500/30 focus:border-rose-500"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowNewSaleModal(false)}
+              className="rounded-xl border border-stone-200 px-4 py-2 text-sm font-semibold text-stone-600 hover:bg-stone-50 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-sm font-extrabold shadow-xs cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" /> Sí, borrar todo y empezar
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

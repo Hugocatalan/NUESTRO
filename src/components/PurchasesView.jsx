@@ -43,6 +43,13 @@ export function PurchasesView({
   const [addingInlineOrg, setAddingInlineOrg] = useState(false);
   const [inlineOrgName, setInlineOrgName] = useState('');
 
+  const defaultBuyer = useMemo(
+    () =>
+      organizers.find((o) => o.role?.toLowerCase().includes('compr')) ||
+      organizers[0] || { id: '', name: '' },
+    [organizers]
+  );
+
   // Add / Edit form state
   const emptyForm = {
     name: '',
@@ -52,8 +59,8 @@ export function PurchasesView({
     notes: '',
     status: 'por_comprar',
     actualCost: '',
-    boughtByName: organizers[0]?.name || '',
-    boughtById: organizers[0]?.id || '',
+    boughtByName: defaultBuyer.name,
+    boughtById: defaultBuyer.id,
     paymentMethod: 'Efectivo',
   };
   const [form, setForm] = useState(emptyForm);
@@ -116,8 +123,8 @@ export function PurchasesView({
     setEditingMaterial(null);
     setForm({
       ...emptyForm,
-      boughtById: organizers[0]?.id || '',
-      boughtByName: organizers[0]?.name || '',
+      boughtById: defaultBuyer.id,
+      boughtByName: defaultBuyer.name,
     });
     setShowAddModal(true);
   };
@@ -145,8 +152,8 @@ export function PurchasesView({
     setInlineOrgName('');
     setBuyForm({
       actualCost: mat.estimatedCost ? String(mat.estimatedCost) : '',
-      boughtById: organizers[0]?.id || '',
-      boughtByName: organizers[0]?.name || '',
+      boughtById: defaultBuyer.id,
+      boughtByName: defaultBuyer.name,
       paymentMethod: 'Efectivo',
       notes: mat.notes || '',
     });

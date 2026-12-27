@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   AlertCircle,
   ArrowRight,
+  RotateCcw,
 } from 'lucide-react';
 import {
   formatCurrency,
@@ -19,7 +20,7 @@ import {
   formatDozens,
 } from '../utils/formatters';
 
-export function DashboardView({ state, onNavigate }) {
+export function DashboardView({ state, onNavigate, onStartNewSale }) {
   const { materials, orders, organizers, activityLog } = state;
 
   const stats = useMemo(() => {
@@ -275,8 +276,9 @@ export function DashboardView({ state, onNavigate }) {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-stone-800 truncate">{org.name}</p>
                   <p className="text-[11px] text-stone-500">
+                    {org.role} ·{' '}
                     {org.count === 0
-                      ? 'Sin compras registradas'
+                      ? 'Sin compras'
                       : `${org.count} ${org.count === 1 ? 'compra' : 'compras'}`}
                   </p>
                 </div>
@@ -343,6 +345,25 @@ export function DashboardView({ state, onNavigate }) {
           </div>
         )}
       </div>
+
+      {/* Clear & Start New Sale Banner */}
+      {onStartNewSale && (
+        <div className="rounded-2xl bg-rose-50/70 border border-rose-200/80 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-sm font-bold text-rose-950">¿Querés arrancar una venta nueva desde cero?</p>
+            <p className="text-xs text-rose-800/90 mt-0.5">
+              Borrá todos los pedidos, compras y movimientos actuales (se mantienen Cami y Hugo, los precios y la ciudad).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onStartNewSale}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold px-4 py-2.5 shadow-2xs transition-colors shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4" /> Borrar todo y empezar venta nueva
+          </button>
+        </div>
+      )}
     </div>
   );
 }

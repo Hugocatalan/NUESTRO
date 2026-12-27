@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { createInitialData } from '../data/initialData';
 import { generateId, formatCurrency } from '../utils/formatters';
 
-const STORAGE_KEY = 'venta_beneficio_state_v2';
+const STORAGE_KEY = 'venta_beneficio_state_v3';
 
 export function useBeneficioStore() {
   const [state, setState] = useState(() => {
@@ -355,6 +355,7 @@ export function useBeneficioStore() {
         paymentStatus: orderInput.paymentStatus || 'pendiente',
         paidAmount,
         paymentMethod: paidAmount > 0 ? orderInput.paymentMethod || 'Efectivo' : '',
+        sellerName: orderInput.sellerName || '',
         assignedDriver: orderInput.assignedDriver || '',
         orderNotes: orderInput.orderNotes?.trim() || '',
         deliveryNotes: orderInput.deliveryNotes?.trim() || '',
@@ -367,7 +368,7 @@ export function useBeneficioStore() {
             date: now,
             action: 'creado',
             detail: `Pedido #${nextNum} creado por ${formatCurrency(totalAmount)}${paidAmount > 0 ? ` (Pagado ${formatCurrency(paidAmount)} - ${orderInput.paymentMethod || 'Efectivo'})` : ''}`,
-            by: 'Organización',
+            by: orderInput.sellerName || 'Organización',
           },
         ],
       };
@@ -379,7 +380,7 @@ export function useBeneficioStore() {
           type: 'pedido',
           title: `Nuevo pedido #${nextNum}: ${newOrder.customerName}`,
           detail: `${formatCurrency(totalAmount)} — ${newOrder.deliveryType === 'reparto' ? newOrder.address : 'Retira en lugar'}`,
-          by: 'Organización',
+          by: newOrder.sellerName || 'Organización',
         }),
       };
     });
@@ -476,13 +477,13 @@ export function useBeneficioStore() {
     setState(createInitialData());
   }, []);
 
-  const clearForNewCampaign = useCallback((name) => {
+  const clearForNewCampaign = useCallback((name, subtitle = '') => {
     setState((prev) => ({
       ...prev,
       campaign: {
         ...prev.campaign,
         name: name?.trim() || 'Nueva Venta a Beneficio',
-        subtitle: 'Campaña nueva',
+        subtitle: subtitle?.trim() || 'Venta nueva — lista para cargar compras y pedidos',
         eventDate: new Date().toISOString().slice(0, 10),
       },
       materials: [],
@@ -492,7 +493,7 @@ export function useBeneficioStore() {
           id: generateId('act'),
           date: new Date().toISOString(),
           type: 'config',
-          title: 'Nueva campaña iniciada',
+          title: 'Nueva venta iniciada desde cero',
           detail: name?.trim() || 'Nueva Venta a Beneficio',
           by: 'Organización',
         },
