@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { createInitialData } from '../data/initialData';
 import { generateId, formatCurrency } from '../utils/formatters';
 
-const STORAGE_KEY = 'venta_beneficio_state_v1';
+const STORAGE_KEY = 'venta_beneficio_state_v2';
 
 export function useBeneficioStore() {
   const [state, setState] = useState(() => {
