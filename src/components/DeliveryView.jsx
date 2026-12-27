@@ -14,6 +14,12 @@ import {
   ExternalLink,
   Check,
   Clock,
+  LocateFixed,
+  Route,
+  Loader2,
+  ArrowUp,
+  ArrowDown,
+  X,
 } from 'lucide-react';
 import { PAYMENT_METHODS } from '../data/initialData';
 import {
@@ -24,6 +30,11 @@ import {
   buildGoogleMapsMultiStopUrl,
   formatDateTime,
 } from '../utils/formatters';
+import {
+  geocodeStopsBatch,
+  optimizeStopSequence,
+  formatDistance,
+} from '../utils/routing';
 import { Modal } from './Modal';
 
 const STATUS_PRIORITY = {
@@ -34,10 +45,25 @@ const STATUS_PRIORITY = {
   cancelado: 4,
 };
 
-export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
+export function DeliveryView({
+  orders,
+  organizers,
+  campaign,
+  onUpdateOrder,
+  onUpdateCampaign,
+}) {
   const [selectedDriver, setSelectedDriver] = useState('todos');
   const [showCompleted, setShowCompleted] = useState(true);
   const [includePickup, setIncludePickup] = useState(false);
+
+  // Proximity route state
+  const [startAddress, setStartAddress] = useState(campaign.startAddress || '');
+  const [gpsCoords, setGpsCoords] = useState(null); // { lat, lng } when user taps GPS
+  const [optimizing, setOptimizing] = useState(false);
+  const [progressText, setProgressText] = useState('');
+  const [routeError, setRouteError] = useState('');
+  const [optimizedRoute, setOptimizedRoute] = useState(null);
+  // optimizedRoute = { orderedIds, distancesById, unlocatedIds, totalDistanceKm, usedStartLabel, originForMaps }
 
   // Delivery action modal
   const [activeOrder, setActiveOrder] = useState(null);
@@ -59,21 +85,36 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
   }, [organizers, orders]);
 
   const deliveryOrders = useMemo(() => {
-    return orders
+    const base = orders
       .filter((o) => o.deliveryStatus !== 'cancelado')
       .filter((o) => (includePickup ? true : o.deliveryType === 'reparto'))
       .filter((o) =>
         selectedDriver === 'todos'
           ? true
           : !o.assignedDriver || o.assignedDriver === selectedDriver
-      )
-      .sort((a, b) => {
-        const pa = STATUS_PRIORITY[a.deliveryStatus] ?? 9;
-        const pb = STATUS_PRIORITY[b.deliveryStatus] ?? 9;
-        if (pa !== pb) return pa - pb;
+      );
+
+    if (optimizedRoute?.orderedIds?.length) {
+      const rank = new Map(optimizedRoute.orderedIds.map((id, i) => [id, i]));
+      return [...base].sort((a, b) => {
+        const aDone = a.deliveryStatus === 'entregado';
+        const bDone = b.deliveryStatus === 'entregado';
+        if (aDone !== bDone) return aDone ? 1 : -1;
+
+        const ra = rank.has(a.id) ? rank.get(a.id) : 9999;
+        const rb = rank.has(b.id) ? rank.get(b.id) : 9999;
+        if (ra !== rb) return ra - rb;
         return (a.orderNumber || 0) - (b.orderNumber || 0);
       });
-  }, [orders, includePickup, selectedDriver]);
+    }
+
+    return [...base].sort((a, b) => {
+      const pa = STATUS_PRIORITY[a.deliveryStatus] ?? 9;
+      const pb = STATUS_PRIORITY[b.deliveryStatus] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return (a.orderNumber || 0) - (b.orderNumber || 0);
+    });
+  }, [orders, includePickup, selectedDriver, optimizedRoute]);
 
   const visibleOrders = useMemo(() => {
     return showCompleted
@@ -81,30 +122,187 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
       : deliveryOrders.filter((o) => o.deliveryStatus !== 'entregado');
   }, [deliveryOrders, showCompleted]);
 
+  const pendingRepartoOrders = useMemo(
+    () =>
+      deliveryOrders.filter(
+        (o) => o.deliveryType === 'reparto' && o.deliveryStatus !== 'entregado'
+      ),
+    [deliveryOrders]
+  );
+
   const routeStats = useMemo(() => {
-    const pendingStops = deliveryOrders.filter(
-      (o) => o.deliveryType === 'reparto' && o.deliveryStatus !== 'entregado'
-    );
     const delivered = deliveryOrders.filter((o) => o.deliveryStatus === 'entregado');
     const amountToCollect = deliveryOrders
       .filter((o) => o.deliveryStatus !== 'cancelado')
-      .reduce((sum, o) => sum + Math.max(0, (Number(o.totalAmount) || 0) - (Number(o.paidAmount) || 0)), 0);
-    const collectedOnDelivered = delivered.reduce((sum, o) => sum + (Number(o.paidAmount) || 0), 0);
+      .reduce(
+        (sum, o) => sum + Math.max(0, (Number(o.totalAmount) || 0) - (Number(o.paidAmount) || 0)),
+        0
+      );
+
+    const originForMaps =
+      optimizedRoute?.originForMaps ||
+      (gpsCoords
+        ? `${gpsCoords.lat},${gpsCoords.lng}`
+        : startAddress.trim()
+          ? campaign.cityContext?.trim()
+            ? `${startAddress.trim()}, ${campaign.cityContext.trim()}`
+            : startAddress.trim()
+          : '');
 
     const multiStopUrl = buildGoogleMapsMultiStopUrl(
-      pendingStops.map((o) => o.address),
-      campaign.cityContext
+      pendingRepartoOrders.map((o) => o.address),
+      campaign.cityContext,
+      originForMaps
     );
 
     return {
       total: deliveryOrders.length,
-      pendingCount: pendingStops.length,
+      pendingCount: pendingRepartoOrders.length,
       deliveredCount: delivered.length,
       amountToCollect,
-      collectedOnDelivered,
       multiStopUrl,
     };
-  }, [deliveryOrders, campaign.cityContext]);
+  }, [
+    deliveryOrders,
+    pendingRepartoOrders,
+    campaign.cityContext,
+    optimizedRoute,
+    gpsCoords,
+    startAddress,
+  ]);
+
+  const runOptimization = async (overrideGps = null, overrideAddress = null) => {
+    const stopsToSort = pendingRepartoOrders;
+    if (stopsToSort.length < 2 && !overrideGps && !(overrideAddress ?? startAddress).trim()) {
+      setRouteError('Necesitás al menos 2 envíos pendientes o un punto de partida para ordenar.');
+      return;
+    }
+    if (stopsToSort.length === 0) {
+      setRouteError('No hay envíos pendientes para ordenar.');
+      return;
+    }
+
+    const activeGps = overrideGps !== null ? overrideGps : gpsCoords;
+    const activeAddr = overrideAddress !== null ? overrideAddress : startAddress;
+
+    // Persist starting address if user typed one
+    if (onUpdateCampaign && activeAddr.trim() !== (campaign.startAddress || '').trim()) {
+      onUpdateCampaign({ startAddress: activeAddr.trim() });
+    }
+
+    setOptimizing(true);
+    setRouteError('');
+    setProgressText('Preparando búsqueda...');
+
+    try {
+      const { startCoords: resolvedStart, stopsWithCoords } = await geocodeStopsBatch(
+        stopsToSort,
+        campaign.cityContext,
+        activeGps,
+        activeGps ? '' : activeAddr,
+        (msg) => setProgressText(msg)
+      );
+
+      const locatedCount = stopsWithCoords.filter((s) => s.coords).length;
+      if (locatedCount === 0) {
+        setRouteError(
+          'No se pudieron ubicar las direcciones en el mapa. Revisá la ciudad en Configurar o agregá la altura de la calle.'
+        );
+        setOptimizing(false);
+        setProgressText('');
+        return;
+      }
+
+      const result = optimizeStopSequence(stopsWithCoords, resolvedStart);
+
+      const usedStartLabel = activeGps
+        ? 'tu ubicación GPS actual'
+        : resolvedStart && activeAddr.trim()
+          ? activeAddr.trim()
+          : null;
+
+      const originForMaps = activeGps
+        ? `${activeGps.lat},${activeGps.lng}`
+        : activeAddr.trim()
+          ? campaign.cityContext?.trim()
+            ? `${activeAddr.trim()}, ${campaign.cityContext.trim()}`
+            : activeAddr.trim()
+          : '';
+
+      if (activeAddr.trim() && !activeGps && !resolvedStart) {
+        setRouteError(
+          `No se ubicó el punto de partida "${activeAddr.trim()}". Se ordenó por proximidad entre las paradas.`
+        );
+      }
+
+      setOptimizedRoute({
+        ...result,
+        usedStartLabel,
+        originForMaps,
+      });
+    } catch {
+      setRouteError(
+        'Hubo un error de conexión al consultar el mapa. Verificá tu internet y volvé a intentar.'
+      );
+    } finally {
+      setOptimizing(false);
+      setProgressText('');
+    }
+  };
+
+  const handleUseMyLocation = () => {
+    if (!navigator.geolocation) {
+      setRouteError('Tu navegador no soporta ubicación GPS. Escribí tu dirección de salida.');
+      return;
+    }
+    setOptimizing(true);
+    setRouteError('');
+    setProgressText('Obteniendo ubicación GPS...');
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const coords = {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        setGpsCoords(coords);
+        runOptimization(coords, '');
+      },
+      (err) => {
+        setOptimizing(false);
+        setProgressText('');
+        if (err.code === 1) {
+          setRouteError(
+            'Permiso de ubicación denegado. Podés habilitar el GPS o escribir tu dirección de salida.'
+          );
+        } else {
+          setRouteError('No se pudo obtener tu GPS. Probá escribiendo tu dirección de partida.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  const moveStopManually = (orderId, direction) => {
+    const currentIds = pendingRepartoOrders.map((o) => o.id);
+    const idx = currentIds.indexOf(orderId);
+    if (idx === -1) return;
+    const swapIdx = idx + direction;
+    if (swapIdx < 0 || swapIdx >= currentIds.length) return;
+
+    const nextIds = [...currentIds];
+    [nextIds[idx], nextIds[swapIdx]] = [nextIds[swapIdx], nextIds[idx]];
+
+    setOptimizedRoute((prev) => ({
+      orderedIds: nextIds,
+      distancesById: prev?.distancesById || {},
+      unlocatedIds: prev?.unlocatedIds || [],
+      totalDistanceKm: prev?.totalDistanceKm ?? null,
+      usedStartLabel: prev?.usedStartLabel || 'orden manual',
+      originForMaps: prev?.originForMaps || '',
+      manualAdjusted: true,
+    }));
+  };
 
   const openResolutionModal = (order, presetDeliveryStatus = null) => {
     const defaultDriver =
@@ -117,7 +315,11 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
 
     setActiveOrder(order);
     setActionForm({
-      deliveryStatus: presetDeliveryStatus || (order.deliveryStatus === 'pendiente' || order.deliveryStatus === 'en_camino' ? 'entregado' : order.deliveryStatus),
+      deliveryStatus:
+        presetDeliveryStatus ||
+        (order.deliveryStatus === 'pendiente' || order.deliveryStatus === 'en_camino'
+          ? 'entregado'
+          : order.deliveryStatus),
       paymentStatus: order.paymentStatus === 'cobrado' ? 'cobrado' : 'cobrado',
       paidAmount: String(order.totalAmount || 0),
       paymentMethod: order.paymentMethod || 'Efectivo',
@@ -175,9 +377,7 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
 
   const handleQuickEnCamino = (order) => {
     const actor =
-      selectedDriver !== 'todos'
-        ? selectedDriver
-        : order.assignedDriver || 'Repartidor';
+      selectedDriver !== 'todos' ? selectedDriver : order.assignedDriver || 'Repartidor';
     onUpdateOrder(
       order.id,
       { deliveryStatus: 'en_camino', assignedDriver: actor },
@@ -187,7 +387,7 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       {/* Header + Multi-stop Google Maps Route */}
       <div className="rounded-2xl bg-gradient-to-br from-sky-700 to-indigo-800 text-white p-5 shadow-sm space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -197,7 +397,7 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
             </span>
             <h2 className="text-xl font-extrabold mt-1.5">Hoja de Ruta y Entregas</h2>
             <p className="text-xs text-sky-100/90 mt-0.5">
-              Seguí cada dirección con Google Maps y registrá entrega, cobro o cualquier novedad
+              Ordená las entregas por cercanía, seguí la ruta con Google Maps y registrá cada entrega
             </p>
           </div>
 
@@ -238,6 +438,122 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
             <p className="text-base sm:text-lg font-extrabold mt-0.5">{routeStats.pendingCount}</p>
           </div>
         </div>
+      </div>
+
+      {/* Proximity Route Optimizer Card */}
+      <div className="rounded-2xl bg-white border border-sky-200/90 p-4 shadow-2xs space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="p-1.5 rounded-lg bg-sky-50 text-sky-700">
+              <Route className="w-4 h-4" />
+            </span>
+            <div>
+              <h3 className="text-sm font-extrabold text-stone-900">
+                Ordenar entregas por proximidad
+              </h3>
+              <p className="text-[11px] text-stone-500">
+                Desde tu punto de partida (GPS o dirección) o agrupando las paradas más cercanas entre sí
+              </p>
+            </div>
+          </div>
+
+          {optimizedRoute && (
+            <button
+              type="button"
+              onClick={() => {
+                setOptimizedRoute(null);
+                setGpsCoords(null);
+                setRouteError('');
+              }}
+              className="inline-flex items-center gap-1 self-start sm:self-auto rounded-lg border border-stone-200 px-2.5 py-1 text-[11px] font-bold text-stone-600 hover:bg-stone-50 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" /> Quitar orden
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <MapPin className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={startAddress}
+              onChange={(e) => {
+                setStartAddress(e.target.value);
+                if (gpsCoords) setGpsCoords(null);
+              }}
+              placeholder="Punto de partida (opcional, ej: Bv. Pellegrini 2800)"
+              className="w-full rounded-xl border border-stone-200 pl-9 pr-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-500"
+            />
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={optimizing}
+              onClick={handleUseMyLocation}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 text-sky-800 text-xs font-bold px-3.5 py-2 transition-colors cursor-pointer"
+              title="Ordenar saliendo desde donde estás ahora"
+            >
+              <LocateFixed className="w-4 h-4" />
+              <span>Usar mi GPS</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={optimizing}
+              onClick={() => runOptimization(gpsCoords, startAddress)}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-extrabold px-4 py-2 shadow-2xs transition-colors cursor-pointer"
+            >
+              {optimizing ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Calculando...</span>
+                </>
+              ) : (
+                <>
+                  <Route className="w-4 h-4" />
+                  <span>Ordenar ruta</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {optimizing && progressText && (
+          <p className="text-xs font-semibold text-sky-700 flex items-center gap-1.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> {progressText}
+          </p>
+        )}
+
+        {routeError && (
+          <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+            {routeError}
+          </p>
+        )}
+
+        {optimizedRoute && !optimizing && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+            <div className="flex items-center gap-1.5 font-bold">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>
+                {optimizedRoute.manualAdjusted
+                  ? 'Orden personalizado listo para Google Maps'
+                  : optimizedRoute.usedStartLabel
+                    ? `Ordenado desde ${optimizedRoute.usedStartLabel}`
+                    : 'Ordenado por cercanía entre paradas'}
+                {!optimizedRoute.manualAdjusted &&
+                  optimizedRoute.totalDistanceKm > 0 &&
+                  ` · Recorrido aprox. ${formatDistance(optimizedRoute.totalDistanceKm)}`}
+              </span>
+            </div>
+            {optimizedRoute.unlocatedIds?.length > 0 && (
+              <span className="text-[11px] text-amber-800 font-semibold">
+                ({optimizedRoute.unlocatedIds.length} sin ubicar al final)
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Controls Strip */}
@@ -294,12 +610,20 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
             const isDelivered = order.deliveryStatus === 'entregado';
             const isOnWay = order.deliveryStatus === 'en_camino';
             const isNoEstaba = order.deliveryStatus === 'no_estaba';
-            const balanceDue = Math.max(0, (Number(order.totalAmount) || 0) - (Number(order.paidAmount) || 0));
+            const balanceDue = Math.max(
+              0,
+              (Number(order.totalAmount) || 0) - (Number(order.paidAmount) || 0)
+            );
             const mapsUrl = buildGoogleMapsDirectionsUrl(order.address, campaign.cityContext);
             const waPhone = cleanPhoneForWhatsApp(order.phone);
             const waText = encodeURIComponent(
               `¡Hola ${order.customerName}! Ya salimos para entregarte tu pedido #${order.orderNumber} de ${campaign.name}.`
             );
+
+            const distInfo = !isDelivered ? optimizedRoute?.distancesById?.[order.id] : null;
+            const isUnlocated =
+              !isDelivered && optimizedRoute?.unlocatedIds?.includes(order.id);
+            const pendingIdx = pendingRepartoOrders.findIndex((o) => o.id === order.id);
 
             return (
               <div
@@ -317,16 +641,44 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
                 {/* Header Row: Stop number + Client + Payment Callout */}
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="flex items-start gap-3">
-                    <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center font-extrabold text-sm shrink-0 ${
-                        isDelivered
-                          ? 'bg-emerald-600 text-white'
-                          : isOnWay
-                            ? 'bg-sky-600 text-white'
-                            : 'bg-stone-900 text-white'
-                      }`}
-                    >
-                      {isDelivered ? <Check className="w-5 h-5" /> : idx + 1}
+                    <div className="flex flex-col items-center gap-1 shrink-0">
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center font-extrabold text-sm ${
+                          isDelivered
+                            ? 'bg-emerald-600 text-white'
+                            : isOnWay
+                              ? 'bg-sky-600 text-white'
+                              : 'bg-stone-900 text-white'
+                        }`}
+                      >
+                        {isDelivered ? <Check className="w-5 h-5" /> : idx + 1}
+                      </div>
+
+                      {/* Manual quick reorder buttons for pending deliveries */}
+                      {!isDelivered &&
+                        order.deliveryType === 'reparto' &&
+                        pendingRepartoOrders.length > 1 && (
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              disabled={pendingIdx <= 0}
+                              onClick={() => moveStopManually(order.id, -1)}
+                              className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-25 cursor-pointer"
+                              title="Subir parada"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={pendingIdx === pendingRepartoOrders.length - 1}
+                              onClick={() => moveStopManually(order.id, 1)}
+                              className="p-1 rounded-md text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-25 cursor-pointer"
+                              title="Bajar parada"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                     </div>
 
                     <div>
@@ -349,6 +701,19 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
                             No estaba
                           </span>
                         )}
+                        {distInfo?.km != null && !optimizedRoute?.manualAdjusted && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-bold">
+                            <Route className="w-3 h-3" />
+                            {distInfo.fromStart
+                              ? `a ${formatDistance(distInfo.km)} de salida`
+                              : `a ${formatDistance(distInfo.km)} de la anterior`}
+                          </span>
+                        )}
+                        {isUnlocated && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            Sin ubicar en mapa
+                          </span>
+                        )}
                       </div>
                       {order.addressNotes && (
                         <p className="text-xs font-semibold text-sky-800 mt-0.5">
@@ -356,8 +721,8 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
                         </p>
                       )}
                       <p className="text-xs text-stone-500 mt-0.5">
-                        Cliente: <strong className="text-stone-800">{order.customerName}</strong> · Pedido #
-                        {order.orderNumber}
+                        Cliente: <strong className="text-stone-800">{order.customerName}</strong> ·
+                        Pedido #{order.orderNumber}
                       </p>
                     </div>
                   </div>
@@ -528,10 +893,30 @@ export function DeliveryView({ orders, organizers, campaign, onUpdateOrder }) {
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {[
-                  { id: 'entregado', label: 'Entregado', icon: CheckCircle2, active: 'bg-emerald-600 text-white border-emerald-600' },
-                  { id: 'no_estaba', label: 'No estaba / Reprogramar', icon: AlertTriangle, active: 'bg-rose-600 text-white border-rose-600' },
-                  { id: 'en_camino', label: 'En camino', icon: Truck, active: 'bg-sky-600 text-white border-sky-600' },
-                  { id: 'pendiente', label: 'Dejar pendiente', icon: Clock, active: 'bg-stone-800 text-white border-stone-800' },
+                  {
+                    id: 'entregado',
+                    label: 'Entregado',
+                    icon: CheckCircle2,
+                    active: 'bg-emerald-600 text-white border-emerald-600',
+                  },
+                  {
+                    id: 'no_estaba',
+                    label: 'No estaba / Reprogramar',
+                    icon: AlertTriangle,
+                    active: 'bg-rose-600 text-white border-rose-600',
+                  },
+                  {
+                    id: 'en_camino',
+                    label: 'En camino',
+                    icon: Truck,
+                    active: 'bg-sky-600 text-white border-sky-600',
+                  },
+                  {
+                    id: 'pendiente',
+                    label: 'Dejar pendiente',
+                    icon: Clock,
+                    active: 'bg-stone-800 text-white border-stone-800',
+                  },
                 ].map((opt) => {
                   const Icon = opt.icon;
                   const selected = actionForm.deliveryStatus === opt.id;

@@ -34,20 +34,21 @@ export function buildGoogleMapsDirectionsUrl(address, cityContext = '') {
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(full)}`;
 }
 
-export function buildGoogleMapsMultiStopUrl(addresses, cityContext = '') {
+export function buildGoogleMapsMultiStopUrl(addresses, cityContext = '', origin = '') {
   const valid = addresses.filter((a) => a && a.trim());
   if (valid.length === 0) return '';
   const withCity = valid.map((a) =>
     cityContext?.trim() ? `${a.trim()}, ${cityContext.trim()}` : a.trim()
   );
+  const originParam = origin?.trim() ? `&origin=${encodeURIComponent(origin.trim())}` : '';
   if (withCity.length === 1) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(withCity[0])}`;
+    return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${encodeURIComponent(withCity[0])}`;
   }
   // Google Maps supports up to ~9 waypoints nicely on mobile
   const capped = withCity.slice(0, 10);
   const destination = capped[capped.length - 1];
   const waypoints = capped.slice(0, -1).join('|');
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&waypoints=${encodeURIComponent(waypoints)}`;
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${encodeURIComponent(destination)}&waypoints=${encodeURIComponent(waypoints)}`;
 }
 
 export function getUnitPrice(presentation, state, prices) {

@@ -32,7 +32,8 @@ export function createInitialData() {
       name: 'Venta de Empanadas a Beneficio',
       subtitle: 'Ejemplo base (21/11 — 14 docenas · 1 kg carne ≈ 3 doc)',
       eventDate: new Date().toISOString().slice(0, 10),
-      cityContext: 'Santa Fe, Argentina',
+      cityContext: 'Santa Fe Capital, Santa Fe, Argentina',
+      startAddress: '',
       prices: {
         docenaCocida: 17000,
         mediaDocenaCocida: 9000,

@@ -215,6 +215,7 @@ export default function App() {
             organizers={state.organizers}
             campaign={state.campaign}
             onUpdateOrder={updateOrder}
+            onUpdateCampaign={updateCampaign}
           />
         )}
       </main>
